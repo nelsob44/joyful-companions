@@ -3,7 +3,7 @@ import { AppContext } from "../context/AppContext";
 import { useNavigate } from "react-router-dom";
 
 type RelatedCompanionsProps = {
-  companionId: string;
+  companionId?: string;
   location: string;
 };
 

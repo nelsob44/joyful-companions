@@ -15,8 +15,12 @@ export type AppContextValue = {
   backendUrl: string;
   companions: Companion[];
   currencySymbol: string;
-  token: string;
-  setToken: Dispatch<SetStateAction<string>>;
+  token: string | boolean | null;
+  setToken: Dispatch<SetStateAction<string | boolean | null>>;
+  userData: Companion | boolean;
+  setUserData: Dispatch<SetStateAction<boolean>>;
+  loadUserProfileData: () => void;
+  getCompanionsData: () => void;
 };
 
 /**
@@ -35,6 +39,7 @@ const AppContextProvider = ({ children }: AppContextProviderProps) => {
   const [token, setToken] = useState(
     localStorage.getItem("token") ? localStorage.getItem("token") : false,
   );
+  const [userData, setUserData] = useState(false);
 
   const getCompanionsData = async () => {
     try {
@@ -50,17 +55,45 @@ const AppContextProvider = ({ children }: AppContextProviderProps) => {
     }
   };
 
+  const loadUserProfileData = async () => {
+    try {
+      const { data } = await axios.get(backendUrl + "/api/user/get-profile", {
+        headers: { token },
+      });
+
+      if (data.success) {
+        setUserData(data.userData);
+      } else {
+        toast.error(data.message);
+      }
+    } catch (error) {
+      toast.error(error.message);
+    }
+  };
+
   const value: AppContextValue = {
     backendUrl,
+    getCompanionsData,
     companions,
     currencySymbol: "£",
     token,
     setToken,
+    userData,
+    setUserData,
+    loadUserProfileData,
   };
 
   useEffect(() => {
     getCompanionsData();
   }, []);
+
+  useEffect(() => {
+    if (token) {
+      loadUserProfileData();
+    } else {
+      setUserData(false);
+    }
+  }, [token]);
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 };
