@@ -18,7 +18,7 @@ const Contact = () => {
 
         <div className="flex flex-col justify-center items-start gap-6">
           <p className="text-gray-500">Email: info@joyfulcompanions.com</p>
-          <p className="text-gray-500">Phone: +447400000000</p>
+          <p className="text-gray-500">Phone: 00000000000</p>
           <p className="text-gray-500">Learn more about our job openings.</p>
           <button className="border border-black px-8 py-4 text-sm hover:bg-black hover:text-white transition-all duration-500">
             Explore Jobs

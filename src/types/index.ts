@@ -53,13 +53,18 @@ export interface Address {
 export interface Companion {
   _id: string;
   name: string;
+  firstName?: string;
+  lastName?: string;
   /** Image URL for the companion's profile photo. */
   image: string;
+  phone?: string;
   location: LocationName;
   /** Human-readable experience, e.g. "4 Years". */
   experience: string;
   about: string;
   /** Booking fee. */
   fees: number;
+  available?: boolean;
   address: Address;
+  slots_booked?: Record<string, string[]>;
 }

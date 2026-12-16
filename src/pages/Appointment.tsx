@@ -1,98 +1,236 @@
 import { AppContext } from "../context/AppContext";
-import { useNavigate, useParams } from "react-router-dom";
-import { useContext, useEffect, useState } from "react";
-import type { Companion } from "../types";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { assets } from "../assets/assets_frontend/assets";
 import RelatedCompanions from "../components/RelatedCompanions";
 import { toast } from "react-toastify";
 import axios from "axios";
 
+type TimeSlot = {
+  time: string;
+  label: string;
+};
+
+type CompanionDaySlots = {
+  date: Date;
+  slots: TimeSlot[];
+  bookedMinutes: number[];
+};
+
+type Appointment = {
+  _id: string;
+  companionId: string;
+  cancelled?: boolean;
+  slotDate: string;
+  slotTime: string;
+  slotEndTime?: string;
+};
+
+const OPEN_HOUR = 10;
+const CLOSE_HOUR = 21;
+
+const parseTimeMinutes = (time: string): number | null => {
+  const match = /^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i.exec(time);
+  if (!match) return null;
+
+  let hour = Number(match[1]);
+  const minute = Number(match[2]);
+  const meridiem = match[3]?.toUpperCase();
+  if (minute > 59 || hour > 23) return null;
+  if (meridiem) {
+    if (hour < 1 || hour > 12) return null;
+    hour = (hour % 12) + (meridiem === "PM" ? 12 : 0);
+  }
+
+  return hour * 60 + minute;
+};
+
+const formatSlotTime = (minutes: number) =>
+  `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(
+    minutes % 60,
+  ).padStart(2, "0")}`;
+
+const formatTimeLabel = (minutes: number) =>
+  new Date(2000, 0, 1, Math.floor(minutes / 60), minutes % 60).toLocaleTimeString(
+    [],
+    { hour: "numeric", minute: "2-digit" },
+  );
+
+const isRangeAvailable = (
+  startMinutes: number,
+  endMinutes: number,
+  bookedMinutes: number[],
+) => {
+  for (let hour = startMinutes; hour < endMinutes; hour += 60) {
+    if (bookedMinutes.some((booked) => booked >= hour && booked < hour + 60)) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const isUpcomingAppointment = (appointment: Appointment) => {
+  const dateParts = /^(\d{1,2})_(\d{1,2})_(\d{4})$/.exec(appointment.slotDate);
+  const minutes = parseTimeMinutes(appointment.slotTime);
+  if (!dateParts || minutes === null) return false;
+
+  const [, dayText, monthText, yearText] = dateParts;
+  const day = Number(dayText);
+  const month = Number(monthText);
+  const year = Number(yearText);
+  const date = new Date(year, month - 1, day);
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
+    return false;
+  }
+  date.setHours(Math.floor(minutes / 60), minutes % 60, 0, 0);
+  return date.getTime() > Date.now();
+};
+
 const Appointment = () => {
   const { companionId } = useParams();
+  const [searchParams] = useSearchParams();
+  const rescheduleId = searchParams.get("rescheduleId");
   const { companions, currencySymbol, backendUrl, token, getCompanionsData } =
     useContext(AppContext);
   const daysOfWeek = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
   const navigate = useNavigate();
-
-  const [companionInfo, setCompanionInfo] = useState<Companion | null>(null);
-
-  const [companionSlots, setCompanionSlots] = useState([]);
+  const companionInfo = companions.find((comp) => comp._id === companionId);
   const [slotIndex, setSlotIndex] = useState(0);
   const [slotTime, setSlotTime] = useState("");
+  const [slotEndTime, setSlotEndTime] = useState("");
+  const [rescheduleAppointment, setRescheduleAppointment] =
+    useState<Appointment | null>(null);
 
-  const fetchCompanion = async () => {
-    const companion = companions.find((comp) => comp._id === companionId);
-    if (companion) {
-      setCompanionInfo(companion);
-    }
-  };
+  useEffect(() => {
+    if (!rescheduleId || !token) return;
 
-  const getAvailableSlots = async () => {
-    setCompanionSlots([]);
-
-    //get current date
-    let today = new Date();
-
-    for (let i = 0; i < 7; i++) {
-      let currentDate = new Date(today);
-      currentDate.setDate(today.getDate() + i);
-
-      // setting end time of the date with index
-      let endTime = new Date();
-      endTime.setDate(today.getDate() + i);
-      endTime.setHours(21, 0, 0, 0);
-
-      // setting hours
-      if (today.getDate() === currentDate.getDate()) {
-        currentDate.setHours(
-          currentDate.getHours() > 10 ? currentDate.getHours() + 1 : 10,
-        );
-        currentDate.setMinutes(currentDate.getMinutes() > 30 ? 30 : 0);
-      } else {
-        currentDate.setHours(10);
-        currentDate.setMinutes(0);
-      }
-
-      let timeSlots = [];
-
-      while (currentDate < endTime) {
-        let formattedTime = currentDate.toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-        });
-
-        let day = currentDate.getDate();
-        let month = currentDate.getMonth() + 1;
-        let year = currentDate.getFullYear();
-
-        const slotDate = day + "_" + month + "_" + year;
-        const slotTime = formattedTime;
-
-        const isSlotAvailable =
-          companionInfo.slots_booked[slotDate] &&
-          companionInfo.slots_booked[slotDate].includes(slotTime)
-            ? false
-            : true;
-
-        if (isSlotAvailable) {
-          //add slot to array
-          timeSlots.push({
-            datetime: new Date(currentDate),
-            time: formattedTime,
-          });
+    axios
+      .get(backendUrl + "/api/user/appointments", { headers: { token } })
+      .then(({ data }) => {
+        if (!data.success) {
+          toast.error(data.message);
+          return;
         }
-        // add to time slot array
-        timeSlots.push({
-          datetime: new Date(currentDate),
-          time: formattedTime,
-        });
 
-        currentDate.setMinutes(currentDate.getMinutes() + 30);
+        const appointment = data.appointments.find(
+          (item: Appointment) => item._id === rescheduleId,
+        );
+        if (
+          !appointment ||
+          appointment.companionId !== companionId ||
+          appointment.cancelled ||
+          !isUpcomingAppointment(appointment)
+        ) {
+          toast.error("This appointment cannot be changed");
+          return;
+        }
+        setRescheduleAppointment(appointment);
+      })
+      .catch((error) => {
+        toast.error(error.message);
+      });
+  }, [backendUrl, companionId, rescheduleId, token]);
+
+  const companionSlots = useMemo(() => {
+    if (!companionInfo || companionInfo.available === false) return [];
+
+    const today = new Date();
+    const availableDays: CompanionDaySlots[] = [];
+
+    for (let dayOffset = 0; dayOffset < 7; dayOffset++) {
+      const date = new Date(today);
+      date.setDate(today.getDate() + dayOffset);
+      date.setHours(0, 0, 0, 0);
+
+      const slotDate = `${date.getDate()}_${date.getMonth() + 1}_${date.getFullYear()}`;
+      let bookedMinutes = (companionInfo.slots_booked?.[slotDate] ?? [])
+        .map(parseTimeMinutes)
+        .filter((minutes): minutes is number => minutes !== null);
+      if (
+        rescheduleAppointment?.companionId === companionId &&
+        rescheduleAppointment.slotDate === slotDate
+      ) {
+        const oldStart = parseTimeMinutes(rescheduleAppointment.slotTime);
+        const oldEnd = parseTimeMinutes(rescheduleAppointment.slotEndTime ?? "");
+        if (oldStart !== null) {
+          bookedMinutes = bookedMinutes.filter((minutes) =>
+            oldEnd === null
+              ? minutes !== oldStart
+              : minutes < oldStart || minutes >= oldEnd,
+          );
+        }
+      }
+      const firstHour =
+        dayOffset === 0
+          ? Math.max(OPEN_HOUR, today.getHours() + 1)
+          : OPEN_HOUR;
+      const slots: TimeSlot[] = [];
+
+      for (let hour = firstHour; hour <= CLOSE_HOUR - 2; hour++) {
+        const startMinutes = hour * 60;
+        if (
+          !isRangeAvailable(
+            startMinutes,
+            startMinutes + 120,
+            bookedMinutes,
+          )
+        ) {
+          continue;
+        }
+
+        slots.push({
+          time: formatSlotTime(startMinutes),
+          label: formatTimeLabel(startMinutes),
+        });
       }
 
-      setCompanionSlots((prev) => [...prev, timeSlots]);
+      if (slots.length > 0) {
+        availableDays.push({ date, slots, bookedMinutes });
+      }
     }
-  };
+
+    return availableDays;
+  }, [companionId, companionInfo, rescheduleAppointment]);
+
+  const selectedDay = companionSlots[slotIndex];
+  const selectedStartMinutes = parseTimeMinutes(slotTime);
+  const endTimes: number[] = [];
+
+  if (
+    selectedDay &&
+    selectedStartMinutes !== null &&
+    selectedDay.slots.some((slot) => slot.time === slotTime)
+  ) {
+    for (
+      let endMinutes = selectedStartMinutes + 120;
+      endMinutes <= CLOSE_HOUR * 60;
+      endMinutes += 60
+    ) {
+      if (
+        !isRangeAvailable(
+          selectedStartMinutes,
+          endMinutes,
+          selectedDay.bookedMinutes,
+        )
+      ) {
+        break;
+      }
+      endTimes.push(endMinutes);
+    }
+  }
+
+  const selectedEndMinutes = parseTimeMinutes(slotEndTime);
+  const isBookingRangeValid =
+    (!rescheduleId ||
+      (rescheduleAppointment?._id === rescheduleId &&
+        rescheduleAppointment.companionId === companionId)) &&
+    selectedStartMinutes !== null &&
+    selectedEndMinutes !== null &&
+    endTimes.includes(selectedEndMinutes);
 
   const bookAppointment = async () => {
     if (!token) {
@@ -100,20 +238,27 @@ const Appointment = () => {
       return navigate("/login");
     }
 
+    if (!selectedDay || !isBookingRangeValid) {
+      toast.warn("Select a start and end time");
+      return;
+    }
+
     try {
-      const date = companionSlots[slotIndex][0].datetime;
-
-      let day = date.getDate();
-
-      let month = date.getMonth() + 1;
-
-      let year = date.getFullYear();
-
-      const slotDate = day + "_" + month + "_" + year;
+      const date = selectedDay.date;
+      const slotDate = `${date.getDate()}_${date.getMonth() + 1}_${date.getFullYear()}`;
 
       const { data } = await axios.post(
-        backendUrl + "/api/user/book-appointment",
-        { companionId, slotDate, slotTime },
+        backendUrl +
+          (rescheduleId
+            ? "/api/user/change-appointment"
+            : "/api/user/book-appointment"),
+        {
+          companionId,
+          slotDate,
+          slotTime,
+          slotEndTime,
+          ...(rescheduleId ? { appointmentId: rescheduleId } : {}),
+        },
         { headers: { token } },
       );
 
@@ -128,18 +273,6 @@ const Appointment = () => {
       toast.error(error.message);
     }
   };
-
-  useEffect(() => {
-    fetchCompanion();
-  }, [companions, companionId]);
-
-  useEffect(() => {
-    getAvailableSlots();
-  }, [companionInfo]);
-
-  useEffect(() => {
-    console.log(companionSlots);
-  }, [companionSlots]);
 
   return (
     companionInfo && (
@@ -186,37 +319,83 @@ const Appointment = () => {
         </div>
         {/* ....Booking slots ....*/}
         <div className="sm:ml-72 sm:pl-4 mt-4 font-medium text-gray-700">
-          <p>Booking slots</p>
+          <p>{rescheduleId ? "Change appointment" : "Booking slots"}</p>
           <div className="flex gap-3 items-center w-full overflow-x-scroll mt-4">
-            {companionSlots.length &&
-              companionSlots.map((item, index) => (
+            {companionSlots.map((item, index) => (
                 <div
-                  onClick={() => setSlotIndex(index)}
+                  onClick={() => {
+                    setSlotIndex(index);
+                    setSlotTime("");
+                    setSlotEndTime("");
+                  }}
                   className={`text-center py-6 min-w-16 rounded-full cursor-pointer ${slotIndex === index ? "bg-primary text-white" : "border border-gray-200"}`}
                   key={index}
                 >
-                  <p>{item[0] && daysOfWeek[item[0].datetime.getDay()]}</p>
-                  <p>{item[0] && item[0].datetime.getDate()}</p>
+                  <p>{daysOfWeek[item.date.getDay()]}</p>
+                  <p>{item.date.getDate()}</p>
                 </div>
               ))}
           </div>
-          <div className="flex items-center gap-3 w-full overflow-x-scroll mt-4">
-            {companionSlots.length &&
-              companionSlots[slotIndex].map((item, index) => (
-                <p
-                  onClick={() => setSlotTime(item.time)}
-                  className={`text-sm font-light flex-shrink-0 px-5 py-2 rounded-full cursor-pointer ${item.time === slotTime ? "bg-primary text-white" : "text-gray-400 border border-gray-300"}`}
-                  key={index}
-                >
-                  {item.time.toLowerCase()}
-                </p>
-              ))}
-          </div>
+          {selectedDay ? (
+            <>
+              <p className="mt-4 text-sm">Start time</p>
+              <div className="flex items-center gap-3 w-full overflow-x-scroll mt-2">
+                {selectedDay.slots.map((item) => (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSlotTime(item.time);
+                      setSlotEndTime("");
+                    }}
+                    className={`text-sm font-light flex-shrink-0 px-5 py-2 rounded-full cursor-pointer ${item.time === slotTime ? "bg-primary text-white" : "text-gray-400 border border-gray-300"}`}
+                    key={item.time}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              {slotTime && (
+                <>
+                  <p className="mt-4 text-sm">End time (minimum 2 hours)</p>
+                  <div className="flex items-center gap-3 w-full overflow-x-scroll mt-2">
+                    {endTimes.map((minutes) => {
+                      const time = formatSlotTime(minutes);
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => setSlotEndTime(time)}
+                          className={`text-sm font-light flex-shrink-0 px-5 py-2 rounded-full cursor-pointer ${time === slotEndTime ? "bg-primary text-white" : "text-gray-400 border border-gray-300"}`}
+                          key={time}
+                        >
+                          {formatTimeLabel(minutes)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+              {isBookingRangeValid &&
+                selectedStartMinutes !== null &&
+                selectedEndMinutes !== null && (
+                  <p className="mt-4 text-sm">
+                    Duration: {(selectedEndMinutes - selectedStartMinutes) / 60}{" "}
+                    hours | Total: {currencySymbol}
+                    {(companionInfo.fees *
+                      ((selectedEndMinutes - selectedStartMinutes) / 60)).toFixed(2)}
+                  </p>
+                )}
+            </>
+          ) : (
+            <p className="mt-4 text-sm text-gray-500">
+              No available two-hour bookings in the next 7 days.
+            </p>
+          )}
           <button
             onClick={bookAppointment}
-            className="bg-primary text-white text-sm font-light px-14 py-3 rounded-full my-6"
+            disabled={!isBookingRangeValid}
+            className="bg-primary text-white text-sm font-light px-14 py-3 rounded-full my-6 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            Book an appointment
+            {rescheduleId ? "Save Changes" : "Book an appointment"}
           </button>
         </div>
         {/* .... Listing Related Companions ...*/}
